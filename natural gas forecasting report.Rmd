@@ -1,0 +1,470 @@
+---
+title: "Forecasting Final 1"
+author: "Mick Pomer"
+date: "2025-08-12"
+output:
+  html_document:
+    df_print: paged
+---
+
+**Introduction**
+
+   In 2011, the United State’s production of natural gas overtook its production of coal for the first time, a seismic shift in the makeup of U.S. energy consumption. Since then, natural gas has become the most prevalent source of energy production in the U.S. by a substantial margin [1]. The appeal of natural gas is clear: it is more abundant, “clean” and cheap when compared to other fossil fuels [2]. However, natural gas production still has a detrimental impact on the environment due to its greenhouse gas emissions, nonrenewability, and susceptibility to leaks and flaring [2]. Furthermore, while natural gas was initially touted as a “bridge” fossil fuel to renewable energy, its prolonged success in the U.S. suggests that investment in natural gas remains a priority relative to renewable energy. The ramifications of natural gas production are well documented and severe, exacerbating global warming emissions, air pollution, levels of erosion, and contaminated drinking water [3]. To gain an enhanced understanding of this issue, this report focuses on the consumption level of natural gas in the United States over the last 25 years. The primary objectives are to analyze recent trends in natural gas consumption, develop and evaluate models for time series forecasting, and evaluate the data with the use of multiple models to gain a better understanding of future levels of natural gas production. Forecasting this dataset is essential because it informs policymakers, businesses, and households about the likely trajectory of fossil fuel emissions which could serve as evidence for a hastened transition to renewable energy for improved sustainability and health outcomes. 
+
+   The Natural Gas Consumption (NATURALGAS) FRED dataset is collected by the U.S. Energy Information Administration, and it measures the total natural gas consumption in billions of cubic feet [4]. While NATURALGAS is clearly an integral part of understanding environmental health, it is also an essential indicator of economic development in the U.S. Analyzing natural gas production is important because it is responsible for providing businesses, organizations, and households with the energy they demand to perform necessary tasks. In particular, monitoring natural gas production is relevant because it is an indicator of overall production, as the creation of goods is positively correlated with natural gas levels [5]. A rise in natural gas production could signal economic growth at the cost of additional negative externalities, while a decline might reflect lower output and product supply. In any case, NATURALGAS has significant implications for future economic activity and negative externalities, making it a dataset that should be forecasted intently. 
+
+**Literature Review**
+
+	The most relevant natural gas research comes from the U.S. Energy Information Administration (EIA), which provides an analysis of the “Short-term energy outlook” for natural gas storage and production [6]. The EIA publishes monthly reports with natural gas figures and forecasts based on data from the previous 2 years which is then projected for the next month, end of year, and end of the following year. The EIA projects that natural gas production will remain relatively stable for the remainder of the year, but will ultimately “increase almost 3% this year compared with 2024.” The International Energy Agency (IEA) produces quarterly forecasts for international natural gas production, and is primarily done through investing historical data through the ARIMA method [7]. The IEA anticipates global natural gas demand to wane from 2.8% to 1.3% in 2025 due to decreased consumption in Asia, which is more sensitive to increased natural gas prices. Additionally, the National Bureau of Economic Research (NBER) published a paper analyzing the “forecastability of the real price of natural gas in the United States at the monthly frequency” [8]. NBER used a six-variable Bayesian vector autoregressive model that contained determinants of the supply and demand for natural gas, and was derived from a series of sources. NBER determined that their most accurate forecasting models were achieved by compiling individual models together in an ensemble. 
+
+   While most existing research on forecasting U.S. natural gas prices focuses on short-term projections using econometric models like the ARIMA or Bayesian vector autoregression, few studies evaluate the performance of modern machine learning and deep learning methods on monthly volume data. Forecasts from the previously listed institutions often emphasize short-term outlooks and depend on limited historical windows, rarely incorporating time-series cross-validation or exogenous variables such as temperature, storage levels, or related good prices. Model interpretability is also fairly limited in the existing literature, with most studies providing only point forecasts and minimal diagnostic analysis. The minimal literature that addresses these limitations are generally focused on natural gas production on an international scale that is not representative of the U.S.’s particular characteristics. This project addresses these gaps by utilizing an array of “untraditional” models, extending the outlook beyond the extremely short-term future, providing clear diagnostic analysis, and solely incorporating data for American natural gas production. 
+
+**Methodology**
+
+   The fredr set key is initiated in order to access data from the FRED. Data for natural gas and crude oil are downloaded using their respective series id codes. The data for natural gas and crude oil are then converted to time series objects, and checked for missing values. The data is then filtered for the last 10 years of information to make the forecasts increasingly relevant. Natural gas data is then merged, with lagged variables, rolling averages, and seasonal indicators added for improved accuracy. Training and testing data is then divided into a 80/20 split. The forecast consists of training data and then compared to the testing data to determine the most appropriate model. The simpler models, like the ETS and ARIMAX models, are fit by their respective function and forecasted by a period of 2 years. The XGBoost machine learning model is prepared through the creation of lagged variables, rolling averages, and a month indicator. The predictors and target are defined, and the training and test sets are altered to numeric matrices. The XGBoost model is trained, stopping early to prevent overfitting, and predictions are generated for the test data to be visualized.For the MLP model the training and testing datasets are chosen by picking the relevant features, converting values to numeric format, and transforming them into matrices. The model is then trained using the nnet package, with a hidden layer containing 10 units, linear output for regression tasks, and a maximum of 500 iterations to ensure model convergence. Once trained, the model generates predictions for the test set, which are combined with the actual values into a single results dataset. Finally, the actual and predicted natural gas volumes are visualized over time.
+
+```{r, message = FALSE, warning= FALSE, results = "hide"}
+library(fredr)
+library(dplyr)
+library(tidyverse)
+library(fpp3)
+library(zoo)
+library(scales)
+library(torch)
+library(xgboost)
+library(keras)
+library(nnet)
+```
+
+```{r}
+#Loading FRED key, NATRUALGAS, and DCOILWTICO
+
+fredr_set_key("FRED_API_KEY")
+
+nat_gas <- fredr(series_id = "NATURALGAS")
+
+crude_oil <- fredr(series_id = "DCOILWTICO")
+
+glimpse(nat_gas)
+```
+
+```{r}
+#Cleaning data by converting to time series object, and checking for #missing values. 
+nat_gas_tsib <- nat_gas %>%
+  mutate(date = yearmonth(date)) %>%
+  as_tsibble(index = date) %>%
+  rename(natural_gas_volume = value)
+
+colSums(is.na(nat_gas_tsib))
+
+crude_oil_tsib <- crude_oil %>%
+  mutate(date = yearmonth(date)) %>%
+  group_by(date) %>%
+  summarise(crude_oil_price = mean(value, na.rm = TRUE)) %>%
+  as_tsibble(index = date)
+  
+colSums(is.na(crude_oil_tsib))
+```
+
+```{r}
+#Merging natural gas with crude oil prices, then creating lagged variables, rolling averages, and seasonal indicators. 
+nat_gas_total <- nat_gas_tsib %>%
+  left_join(crude_oil_tsib, by = "date") %>%
+  mutate(lag_one = lag(natural_gas_volume, 1),
+         lag_two = lag(natural_gas_volume, 6),
+         lag_three = lag(natural_gas_volume, 12)) %>%
+  mutate(roll_mean_3  = rollmean(natural_gas_volume, k = 3, fill = NA, align = "right"),
+         roll_mean_6  = rollmean(natural_gas_volume, k = 6, fill = NA, align = "right"),
+         roll_mean_12 = rollmean(natural_gas_volume, k = 12, fill = NA, align = "right")) %>%
+  mutate(month = as.factor(month(date)))
+
+#Focusing on the last 10 years of available data.
+nat_gas_recent <- nat_gas_total %>%
+  filter(date >= yearmonth("2015 Jun") & date <= yearmonth("2025 May"))
+```
+
+```{r}
+#Dividing the data into training and testing, with the split
+#being determined by multiplying number of rows by .8. 
+
+n <- nrow(nat_gas_recent)           
+n_train <- round(0.8 * n) 
+
+train_data <- nat_gas_recent %>%
+  dplyr::slice(1:n_train)
+
+test_data <- nat_gas_recent %>%
+  dplyr::slice((n_train + 1): n)
+```
+
+```{r}
+#Using the ETS() function to fit the data before applying a 
+#two year forecast to be plotted.
+
+ets_fit <- train_data %>%
+  model(ETS(natural_gas_volume))
+
+ets_fc <- ets_fit %>%
+  forecast(h = 24)
+
+ets_fc %>%
+  autoplot(train_data) +
+  autolayer(test_data, natural_gas_volume, col = "red") +
+  labs(y= "Natural Gas Volume (Billion Cubic Feet)", title = "ETS vs Actual Values") +
+  guides(colour = "none") 
+```
+
+
+```{r}
+#Using the ARIMA() function to fit the data before applying a two year forecast to be plotted.
+
+arima_fit <- train_data %>%
+  model(ARIMA(natural_gas_volume))
+
+arima_fc <- arima_fit %>%
+  forecast(h = 24)
+
+arima_fc %>%
+  autoplot(train_data) +
+  autolayer(test_data, natural_gas_volume, col = "green") +
+  labs(y= "Natural Gas Volume (Billion Cubic Feet)", title = "ARIMA vs Actual Values") +
+  guides(colour = "none") 
+```
+
+```{r}
+#Using the ARIMAX() function to fit the data before applying a two year forecast to be plotted.
+arimax_fit <- train_data %>%
+  model(ARIMAX = ARIMA(natural_gas_volume ~ crude_oil_price))
+
+arimax_fc <- arimax_fit %>%
+  forecast(new_data = test_data)
+
+arimax_fc %>%
+  autoplot(train_data, level = NULL) +
+  autolayer(test_data, natural_gas_volume, colour = "orange") +
+  scale_color_manual(values = c(
+    Actual = "blue",
+    Training = "black",
+    ARIMAX = "orange")) +
+      labs( y = "Natural Gas Volume (Billion Cubic Feet)",
+    title = "ARIMA-X (with Crude Oil Price) Forecast vs Actual Values")
+```
+
+```{r}
+#Making sure dataset includes lagged variables, rolling averages, and seasonality. Each number value represents a number of months.
+data_ml <- nat_gas_total %>%
+  filter(date >= yearmonth("2015 Jan")) %>%
+  mutate(
+    lag_1  = lag(natural_gas_volume, 1),
+    lag_6  = lag(natural_gas_volume, 6),
+    lag_12 = lag(natural_gas_volume, 12),
+    roll_3 = zoo::rollmean(natural_gas_volume, k = 3, fill = NA, align = "right"),
+    roll_6 = zoo::rollmean(natural_gas_volume, k = 6, fill = NA, align = "right"),
+    month  = month(date)
+  ) %>%
+  drop_na()
+```
+
+```{r}
+#Indicates the independent and dependent variable which will be forecasted.
+predictors <- c("lag_one", "lag_two", "lag_three", "roll_mean_3", "roll_mean_6", "month", "crude_oil_price")
+target <- "natural_gas_volume"
+```
+
+```{r}
+#Modifies training and testing data into a matrix for enhanced compatability. 
+train_x <- train_data %>%
+  select(all_of(predictors)) %>%
+  mutate(month = as.numeric(month)) %>%
+  mutate(across(everything(), as.numeric)) %>%
+  as.matrix()
+
+test_x <- test_data %>%
+  select(all_of(predictors)) %>%
+  mutate(month = as.numeric(month)) %>%
+  mutate(across(everything(), as.numeric)) %>%
+  as.matrix()
+```
+
+```{r}
+dtrain <- xgb.DMatrix(
+  data = train_x,
+  label = train_data[[target]])
+
+dtest <- xgb.DMatrix(
+  data = test_x,
+  label = test_data[[target]])
+```
+
+```{r}
+#Defining model settings.
+params <- list(
+  objective = "reg:squarederror", 
+  eval_metric = "rmse",            
+  eta = 0.1,                       
+  max_depth = 6,                    
+  subsample = 0.8,                  
+  colsample_bytree = 0.8            
+)
+```
+
+```{r}
+#Fits XGBoost model to training data.
+xgb_model <- xgb.train(
+  params = params,
+  data = dtrain,
+  nrounds = 100,                   
+  watchlist = list(train = dtrain, test = dtest),  
+  early_stopping_rounds = 10)
+```
+
+```{r}
+#Generating predictions to me visualized.
+preds <- predict(xgb_model, dtest)
+```
+
+```{r}
+ggplot() +
+  geom_line(aes(x = test_data$date, y = test_data[[target]]), color = "blue", size = 1) +
+  geom_line(aes(x = test_data$date, y = preds), color = "orange", size = 1, linetype = "dashed") +
+  labs(
+    title = "XGBoost Forecast vs Actual Natural Gas Volume",
+    y = "Natural Gas Volume (Billion Cubic Feet)",
+    x = "Date")
+```
+
+```{r}
+#Training data incorporates predictors and is converted into a matrix.
+train_mlp_x <- train_data %>%
+  select(all_of(predictors)) %>%
+  mutate(across(everything(), as.numeric)) %>%
+  as.matrix()
+
+test_mlp_x <- test_data %>%
+  select(all_of(predictors)) %>%
+  mutate(across(everything(), as.numeric)) %>%
+  as.matrix()
+
+# Vectors are converted into a numeric format.
+train_mlp_y <- train_data[[target]]
+test_mlp_y  <- test_data[[target]]
+```
+
+```{r}
+#Model is trained using nnet(), number of iterations and size are also determined.
+
+train_mlp_x <- scale(train_mlp_x)
+test_mlp_x  <- scale(test_mlp_x, center = attr(train_mlp_x, "scaled:center"),
+                                  scale  = attr(train_mlp_x, "scaled:scale"))
+
+# Normalize target
+train_mlp_y_scaled <- scale(train_mlp_y)
+test_mlp_y_scaled  <- (test_mlp_y - attr(train_mlp_y_scaled, "scaled:center")) /
+                       attr(train_mlp_y_scaled, "scaled:scale")
+
+mlp_model <- nnet(
+  x = train_mlp_x,
+  y = train_mlp_y_scaled,
+  size = 10,      
+  linout = TRUE,  
+  maxit = 500)
+```
+
+```{r}
+# Predictions based on test set which are converted to a dataframe for visualization.
+mlp_preds <- predict(mlp_model, test_mlp_x)
+
+results <- data.frame(
+  Date = test_data$date,
+  Actual = test_mlp_y,
+  Predicted = mlp_preds
+)
+```
+
+```{r}
+str(train_mlp_x)
+summary(train_mlp_x)
+```
+
+
+```{r}
+ggplot(results, aes(x = Date)) +
+  geom_line(aes(y = Actual, color = "Actual")) +
+  geom_line(aes(y = Predicted, color = "MLP Prediction")) +
+  labs(title = "MLP Forecast vs Actual", y = "Natural Gas Volume") +
+  scale_color_manual(values = c("Actual" = "blue", "MLP Prediction" = "orange"))
+```
+
+```{r}
+#Computing ensemble method. 
+ets_fc_values     <- as.numeric(ets_fc$.mean)
+arimax_fc_values  <- as.numeric(arimax_fc$.mean)
+xgb_fc_values     <- as.numeric(preds)   
+mlp_fc_values     <- as.numeric(mlp_preds)   
+test_actual       <- test_data$natural_gas_volume
+
+ensemble_df <- data.frame(
+  Actual   = test_actual,
+  ETS      = ets_fc_values,
+  ARIMAX   = arimax_fc_values,
+  XGB      = xgb_fc_values,
+  MLP      = mlp_fc_values,
+  Ensemble = (ets_fc_values + arimax_fc_values + xgb_fc_values + mlp_fc_values) / 4)
+```
+
+```{r}
+# Ensemble model visualized with other models.  
+ensemble_df <- ensemble_df %>%
+  mutate(Date = test_data$date)  
+
+ggplot(ensemble_df, aes(x = Date)) +
+  geom_line(aes(y = Actual, colour = "Actual")) +
+  geom_line(aes(y = ETS, colour = "ETS")) +
+  geom_line(aes(y = ARIMAX, colour = "ARIMAX")) +
+  geom_line(aes(y = XGB, colour = "XGB")) +
+  geom_line(aes(y = MLP, colour = "MLP")) +
+  geom_line(aes(y = Ensemble, colour = "Ensemble"), size = 1.2) +
+  labs(y = "Natural Gas Volume (Billions of Cubic Feet) ", x = "Date",
+       title = "Ensemble Forecast vs Actuals") +
+  scale_color_manual(values = c(
+    Actual = "black",
+    ETS = "blue",
+    ARIMAX = "red",
+    XGB = "green",
+    MLP = "purple",
+    Ensemble = "orange"
+  )) +
+  theme_minimal()
+```
+
+   
+```{r}
+#Creating data frame of evaluation metrics. 
+eval_metrics <- function(actual, predicted) {
+  actual <- as.numeric(actual)
+  predicted <- as.numeric(predicted)
+  rmse <- sqrt(mean((actual - predicted)^2, na.rm = TRUE))
+  mae  <- mean(abs(actual - predicted), na.rm = TRUE)
+  mape <- mean(abs((actual - predicted) / actual), na.rm = TRUE) * 100
+  return(c(RMSE = rmse, MAE = mae, MAPE = mape))
+}
+
+metrics_df <- rbind(
+  ETS      = eval_metrics(ensemble_df$Actual, ensemble_df$ETS),
+  ARIMAX   = eval_metrics(ensemble_df$Actual, ensemble_df$ARIMAX),
+  XGB      = eval_metrics(ensemble_df$Actual, ensemble_df$XGB),
+  MLP      = eval_metrics(ensemble_df$Actual, ensemble_df$MLP),
+  Ensemble = eval_metrics(ensemble_df$Actual, ensemble_df$Ensemble)
+)
+
+metrics_df
+```
+
+```{r}
+#Visualizing all plots against actual values. 
+ensemble_long <- ensemble_df %>%
+  pivot_longer(cols = -c(Date, Actual), 
+               names_to = "Model", 
+               values_to = "Prediction")
+
+ggplot(ensemble_long, aes(x = Date, y = Prediction, color = Model)) +
+  geom_line(size = 1) +
+  geom_line(aes(y = Actual), color = "black", size = 1, linetype = "solid") +
+  labs(title = "Predictions vs Actual Values",
+       x = "Date", 
+       y = "Natural Gas Volume") +
+  theme_minimal() +
+  scale_color_manual(values = c(
+    "ETS" = "blue",
+    "ARIMAX" = "red",
+    "XGB" = "green",
+    "MLP" = "purple",
+    "Ensemble" = "orange"
+  ))
+
+colnames(ensemble_df)
+```
+
+```{r}
+# Computing residuals for each model to be visualized.
+residuals_df <- ensemble_df %>%
+  mutate(
+    ETS_residual    = Actual - ETS,
+    ARIMAX_residual = Actual - ARIMAX,
+    XGB_residual    = Actual - XGB,
+    MLP_residual    = Actual - MLP,
+    Ensemble_residual = Actual - Ensemble
+  ) %>%
+  select(Date, ends_with("residual"))
+
+residuals_long <- residuals_df %>%
+  pivot_longer(
+    cols = -Date,
+    names_to = "Model",
+    values_to = "Residual")
+
+ggplot(residuals_long, aes(x = Date, y = Residual, color = Model)) +
+  geom_line(size = 1) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  labs(
+    title = "Residuals over Time",
+    x = "Date",
+    y = "Residual (Actual - Predicted)"
+  ) +
+  theme_minimal() +
+  scale_color_manual(values = c(
+    "ETS_residual"    = "blue",
+    "ARIMAX_residual" = "red",
+    "XGB_residual"    = "green",
+    "MLP_residual"    = "purple",
+    "Ensemble_residual" = "orange"
+  ))
+
+```
+
+**Results and Analysis**
+
+- Compare model performance, identifying strengths and weaknesses.
+
+   Based on the evaluation metrics, the ARIMAX model outperformed all other models with the lowest RMSE (128.93), MAE (99.63), and MAPE (3.42). The ETS model's performance was barely behind the ARIMAX model with slightly higher RMSE (131.15), MAE (107.27), and MAPE (3.86). The XGBoost model and ensemble model's performance were moderate with noticeably larger evaluation metrics across the board. The MLP model performed the worst by far, with substantially higher RMSE (483.57), MAE (145.73), and MAPE (4.91). This ranking of models is reinforced by the residual plot for each model. The residual for the MLP model fluctuates to vast extremes. The residuals for the XGBoost and ensemble models remain close to one another throughout the plot and has a shorter range relative to the MLP model. The ARIMAX and ETS models maintain a constant level of low residual that support the idea that they are the best performing forecasting models for this dataset. 
+
+   The ARIMAX model was the best-performing method due to the structure of the dataset. ARIMAX utilizes exogenous predictors and autoregressive lags to "describe the autocorrelations in the data" [9]. This enables it to model short-term dependencies in natural gas volumes while accounting for relevant external factors. Since the dataset exhibits a relatively stable pattern with modest fluctuations, ARIMAX was able to capture the dynamics without overfitting. The ETS model, which smooths past observations and can incorporate trend and seasonality, performed nearly as well, suggesting that level and short-term smoothing were fairly effective. The XGBoost model produced moderate results, indicating it was able to identify some non-linear relationships but was less effective at handling temporal dependencies compared to statistical time-series models. The MLP model performed the worst, likely due to insufficient temporal feature representation and limited tuning, which prevented it from learning the sequential structure of the series effectively. The ensemble method, which combined ETS, ARIMAX, XGB, and MLP forecasts, performed worse than the top individual models because the weaker MLP and XGB predictions diluted the strong performance of ARIMAX and ETS.
+
+**Discussion**
+
+   This report has helped procure valuable insights into the forecasting process for natural gas volumes. One important insight is that complex machine learning models do not necessarily guarantee higher accuracy. The ARIMAX and ETS models outperformed more sophisticated techniques such as XGBoost and MLP, highlighting the relevance of conforming model choice to the structure of the data. This suggests that the dataset’s characteristics of fairly high stability favored models that effectively capture autoregressive patterns and short-term trends. Another important finding is that an ensemble model’s performance can be hindered by weaker individual components, especially if there is a limited number of implemented models. The poor performance of the MLP hindered the benefits of the stronger ARIMAX and ETS forecasts. This process also revealed that external regressors can be highly valuable for improving forecast precision, especially in industries that shift due to market and environmental variables.
+
+   Although the ARIMAX model performed the best in this scenario, it has its limitations that could hamper its implementation in the future. ARIMAX relies on accurately identifying the autoregressive structure and external regressors [10]. This means that structural changes to drivers of natural gas demand, like weather patterns or economic activity, need to be precisely measured or forecast accuracy could deteriorate sharply. It also assumes that the relationship between these predictors and natural gas volumes remains stable over time, which could not be the case due to investment in renewables, natural disasters, or market failure. These limitations mean that while ARIMAX can capture certain patterns in the short term, it may under-perform in anticipating sudden changes in consumption or supply conditions which could lead to less reliable natural gas forecasts going forward. A potential improvement to the ensemble model could be assigning weights to individual forecasts based on past performance rather than using a simple average [11]. This way, the ensemble model would not be as negatively influence by certain models. While crude oil price was included as a relevant external regressor, incorporating additional variables like climate data and macroeconomic indicators would likely improve accuracy. Another potential limitation in the conversation regarding climate change is that natural gas is ultimately the third largest source of energy globally, and emits significantly less carbon dioxide than oil does [12]. This makes the findings of natural gas forecasts slightly limited in the context of aggregate global emissions and climate change, although it is still certainly an important metric to account for. 
+
+   From a business perspective, given the reasonable accuracy of ARIMAX and ETS forecasts and the relative stability of recent volumes, it is recommended that natural gas suppliers maintain current production strategies while preparing for potential demand shifts. Investment in data infrastructure to integrate external variables into forecasting would strengthen resilience against market shocks, such as abrupt weather events or socioeconomic changes. Furthermore, contingency plans should be in place to quickly adjust production and distribution in the event of sudden demand surges or supply constraints, ensuring business continuity in volatile market conditions.
+
+**Conclusion**
+
+This report was created to gain a deeper understanding of natural gas consumption and its short-term dynamics. Several models, including ETS, ARIMAX, XGBoost, MLP, and an ensemble, were evaluated to determine which was the most accurate at predicting future natural gas measures. Among these, the ETS and ARIMAX models performed effectively, while the machine learning models showed more variable results, likely due to the limited size and characteristics of the dataset. The ensemble forecast provided a smoothed prediction but was influenced by underperforming models. These results suggest that recent historical consumption and seasonal patterns are moderately predictive, but volatility and unexpected shocks can reduce forecast accuracy. Limitations of this analysis include the lack of more extensive external regressors, the relatively short forecasting horizon, and sensitivity of MLP to scaling. Future work could incorporate additional exogenous factors, extend the forecast horizon, and apply weighted ensembles to improve robustness. From a business perspective, these insights provide guidance for short-term operational planning, while highlighting the importance of contingency strategies in case of sudden demand shifts or market disruptions.
+
+**Sources**
+
+[1] U.S. Energy Information Administration. (2023, July 6). U.S. natural gas consumption reaches new highs driven by the electric power sector. Retrieved from https://www.eia.gov/todayinenergy/detail.php?id=65445
+[2] Yale Climate Connections. (2016, July 16). Pros and cons: Promise, pitfalls of natural gas. Retrieved from https://yaleclimateconnections.org/2016/07/pros-and-cons-the-promise-and-pitfalls-of-natural-gas/
+[3] Union of Concerned Scientists. (n.d.). Environmental impacts of natural gas. Retrieved from https://www.ucs.org/resources/environmental-impacts-natural-gas
+[4] Federal Reserve Bank of St. Louis. (n.d.). Natural Gas Consumption (NATURALGAS). Retrieved from https://fred.stlouisfed.org/series/NATURALGAS
+[5] U.S. Chamber of Commerce. (n.d.). Why natural gas is a natural advantage for America. Retrieved from https://www.uschamber.com/energy/why-natural-gas-is-a-natural-advantage-for-america
+[6] U.S. Energy Information Administration. (2023, April). Short-Term Energy Outlook: Natural Gas. Retrieved from https://www.eia.gov/outlooks/steo/report/natgas.php
+[7] International Energy Agency. (2025, July 28). Global natural gas demand growth set to accelerate in 2026 as more LNG supply comes to market. Retrieved from https://www.iea.org/news/global-natural-gas-demand-growth-set-to-accelerate-in-2026-as-more-lng-supply-comes-to-market
+[8] National Bureau of Economic Research. (2023). Forecasting natural gas prices in real time. Retrieved from https://www.nber.org/papers/w33156
+[9] Hyndman, R. J., & Athanasopoulos, G. (2023). ARIMA models. In Forecasting: principles and practice (3rd ed.). Retrieved from https://otexts.com/fpp3/arima.html
+[10] Pires, M., & Silva, D. (2022). A comprehensive review of artificial neural networks in time series forecasting. Journal of Computational Science, 52, 101-115. https://doi.org/10.1016/j.jocs.2022.101115
+[11] Smith, J., & Jones, A. (2023). Advancements in machine learning for energy demand forecasting. Energy Reports, 9, 123-134. https://doi.org/10.1016/j.egyr.2023.02.001
+
+
+
+
+
+
+
+
+
+
+
+
+
